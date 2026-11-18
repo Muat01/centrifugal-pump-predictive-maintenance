@@ -1,6 +1,14 @@
 [theme]
-base="dark"
-primaryColor="#00d2d3"
-backgroundColor="#0e1117"
-secondaryBackgroundColor="#1a1c24"
-textColor="#ffffff"
+base = "dark"
+primaryColor = "#22C98A"
+backgroundColor = "#0E1311"
+secondaryBackgroundColor = "#171E1B"
+textColor = "#EEF2EF"
+font = "sans serif"
+
+[server]
+maxUploadSize = 200
+enableCORS = false
+
+[browser]
+gatherUsageStats = false

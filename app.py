@@ -27,6 +27,10 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+
+from pump_core import (FEATURE_NAMES, NORMAL_BANDS, REFERENCE_VALUES, REQUIRED_COLUMNS,
+                       SENSOR_COLUMNS, diagnose, fallback_status)
+from theme import CSS
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score
 from sklearn.model_selection import train_test_split
@@ -40,22 +44,6 @@ from sklearn.impute import SimpleImputer
 APP_DIR = Path(__file__).resolve().parent
 DATA_PATH = APP_DIR / "data" / "pump_sensor_data.csv"
 
-SENSOR_COLUMNS = ["pressure_psi", "flow_gpm", "vibration_mms"]
-REQUIRED_COLUMNS = ["timestamp", *SENSOR_COLUMNS, "status"]
-
-# Illustrative operating bands for this portfolio demo. Confirm against the
-# pump curve, OEM limits, process conditions, and site alarm philosophy.
-NORMAL_BANDS = {
-    "pressure_psi": (100.0, 140.0),
-    "flow_gpm": (240.0, 360.0),
-    "vibration_mms": (0.0, 4.5),
-}
-REFERENCE_VALUES = {
-    "pressure_psi": 120.0,
-    "flow_gpm": 300.0,
-    "vibration_mms": 2.0,
-}
-FEATURE_NAMES = SENSOR_COLUMNS
 
 
 # ---------------------------------------------------------------------------
@@ -73,63 +61,63 @@ st.markdown(
     <style>
       :root { color-scheme: dark; }
       .stApp {
-        background: radial-gradient(ellipse at top left, #142337 0%, #0b1220 48%, #080d16 100%);
-        color: #e5edf7;
+        background: radial-gradient(ellipse at top left, #1F2824 0%, #0E1311 48%, #0B100E 100%);
+        color: #B7C2BC;
       }
       [data-testid="stSidebar"] {
-        background: #0b1321;
-        border-right: 1px solid #26354a;
+        background: #0E1311;
+        border-right: 1px solid #2A3530;
       }
-      [data-testid="stHeader"] { background: rgba(8, 13, 22, 0.88); }
+      [data-testid="stHeader"] { background: rgba(14,19,17, 0.88); }
       .block-container { padding-top: 1.4rem; padding-bottom: 2rem; max-width: 1600px; }
       .hero {
         padding: 1.15rem 1.4rem;
-        border: 1px solid #263a51;
+        border: 1px solid #2A3530;
         border-radius: 16px;
-        background: linear-gradient(115deg, rgba(18,37,58,.96), rgba(13,23,39,.96));
+        background: linear-gradient(115deg, rgba(31,40,36,.96), rgba(13,23,39,.96));
         margin-bottom: 1.2rem;
       }
       .eyebrow {
-        color: #5eead4; font-size: .72rem; font-weight: 800;
+        color: #22C98A; font-size: .72rem; font-weight: 800;
         letter-spacing: .16em; text-transform: uppercase;
       }
-      .hero h1 { margin: .25rem 0 .25rem 0; font-size: 2rem; color: #f1f5f9; }
-      .hero p { margin: 0; color: #9fb0c5; }
+      .hero h1 { margin: .25rem 0 .25rem 0; font-size: 2rem; color: #EEF2EF; }
+      .hero p { margin: 0; color: #7E8C85; }
       .section-title {
-        color: #e8eef7; font-weight: 750; font-size: 1.05rem;
+        color: #EEF2EF; font-weight: 750; font-size: 1.05rem;
         padding: .2rem 0 .65rem 0;
       }
       .kpi {
-        border: 1px solid #283a50; border-radius: 14px;
-        background: linear-gradient(145deg, #142235, #0e1827);
+        border: 1px solid #2A3530; border-radius: 14px;
+        background: linear-gradient(145deg, #171E1B, #171E1B);
         padding: 1rem 1.05rem; min-height: 126px;
       }
-      .kpi-label { color: #9fb0c5; font-size: .78rem; font-weight: 700; letter-spacing: .04em; }
-      .kpi-value { color: #f8fafc; font-size: 1.8rem; font-weight: 800; margin-top: .35rem; line-height: 1.25; }
-      .kpi-foot { color: #91a5bb; font-size: .75rem; margin-top: .35rem; }
+      .kpi-label { color: #7E8C85; font-size: .78rem; font-weight: 700; letter-spacing: .04em; }
+      .kpi-value { color: #EEF2EF; font-size: 1.8rem; font-weight: 800; margin-top: .35rem; line-height: 1.25; }
+      .kpi-foot { color: #7E8C85; font-size: .75rem; margin-top: .35rem; }
       .panel {
-        border: 1px solid #283a50; border-radius: 14px;
-        background: rgba(15, 26, 42, .94); padding: 1rem 1.15rem;
+        border: 1px solid #2A3530; border-radius: 14px;
+        background: rgba(23,30,27, .94); padding: 1rem 1.15rem;
       }
       .status-pill {
         display: inline-block; padding: .28rem .65rem; border-radius: 999px;
         font-weight: 800; font-size: .76rem; letter-spacing: .03em;
       }
-      .status-good { color: #6ee7b7; background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.35); }
-      .status-warn { color: #fbbf24; background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.35); }
-      .status-bad { color: #fca5a5; background: rgba(239,68,68,.12); border: 1px solid rgba(239,68,68,.35); }
-      .small-muted { color: #93a6bc; font-size: .82rem; }
+      .status-good { color: #22C98A; background: rgba(34,201,138,.12); border: 1px solid rgba(34,201,138,.35); }
+      .status-warn { color: #E6B94A; background: rgba(230,185,74,.12); border: 1px solid rgba(230,185,74,.35); }
+      .status-bad { color: #F0616D; background: rgba(240,97,109,.12); border: 1px solid rgba(240,97,109,.35); }
+      .small-muted { color: #7E8C85; font-size: .82rem; }
       div[data-testid="stMetric"] {
-        background: #111d2d; border: 1px solid #26384d;
+        background: #171E1B; border: 1px solid #2A3530;
         padding: .8rem; border-radius: 12px;
       }
-      div[data-testid="stMetricLabel"] { color: #a9b8ca; }
-      div[data-testid="stMetricValue"] { color: #f8fafc; }
+      div[data-testid="stMetricLabel"] { color: #B7C2BC; }
+      div[data-testid="stMetricValue"] { color: #EEF2EF; }
       .stButton button {
-        border-radius: 9px; border: 1px solid #2b536a;
-        background: #123149; color: #e5f6ff; font-weight: 700;
+        border-radius: 9px; border: 1px solid #2F3C36;
+        background: #1F2824; color: #B7C2BC; font-weight: 700;
       }
-      hr { border-color: #26364b; }
+      hr { border-color: #2A3530; }
       footer { visibility: hidden; }
     </style>
     """,
@@ -234,84 +222,6 @@ def train_model(data_fingerprint: tuple[Any, ...], model_frame: pd.DataFrame) ->
         return None, None, f"Model unavailable: {exc}"
 
 
-def fallback_status(values: dict[str, float]) -> str:
-    """Conservative threshold fallback for demo use when ML cannot be trained."""
-    pressure = values["pressure_psi"]
-    flow = values["flow_gpm"]
-    vibration = values["vibration_mms"]
-    if (
-        pressure < NORMAL_BANDS["pressure_psi"][0]
-        or pressure > NORMAL_BANDS["pressure_psi"][1]
-        or flow < NORMAL_BANDS["flow_gpm"][0]
-        or flow > NORMAL_BANDS["flow_gpm"][1]
-        or vibration > NORMAL_BANDS["vibration_mms"][1]
-        or vibration < NORMAL_BANDS["vibration_mms"][0]
-    ):
-        return "Leakage"
-    return "Normal"
-
-
-def diagnose(values: dict[str, float], predicted_status: str) -> tuple[int, str, list[str], list[str]]:
-    """Return illustrative health score, severity, observations and actions."""
-    pressure = values["pressure_psi"]
-    flow = values["flow_gpm"]
-    vibration = values["vibration_mms"]
-    observations: list[str] = []
-    actions: list[str] = []
-    penalty = 0
-
-    p_lo, p_hi = NORMAL_BANDS["pressure_psi"]
-    f_lo, f_hi = NORMAL_BANDS["flow_gpm"]
-    v_lo, v_hi = NORMAL_BANDS["vibration_mms"]
-
-    if pressure < p_lo:
-        observations.append("Discharge pressure is below the illustrative operating band.")
-        actions.append("Check suction supply, priming, suction strainer restriction, and discharge pressure transmitter.")
-        penalty += min(25, int((p_lo - pressure) * 0.8) + 8)
-    elif pressure > p_hi:
-        observations.append("Discharge pressure is above the illustrative operating band.")
-        actions.append("Verify valve position, downstream restriction, pressure transmitter calibration, and pump operating point.")
-        penalty += min(20, int((pressure - p_hi) * 0.5) + 6)
-
-    if flow < f_lo:
-        observations.append("Flow is below the illustrative operating band.")
-        actions.append("Inspect for suction blockage, closed valves, impeller wear, or a flow-meter issue; compare against the pump curve.")
-        penalty += min(25, int((f_lo - flow) * 0.12) + 7)
-    elif flow > f_hi:
-        observations.append("Flow is above the illustrative operating band.")
-        actions.append("Confirm process demand, valve lineup, and flow-meter scaling; verify the pump is not operating outside its intended range.")
-        penalty += min(18, int((flow - f_hi) * 0.08) + 5)
-
-    if vibration > v_hi:
-        observations.append("Vibration exceeds the illustrative high-vibration threshold.")
-        actions.append("Inspect coupling alignment, bearing condition, looseness, cavitation, and foundation bolts; trend vibration by frequency if available.")
-        penalty += min(35, int((vibration - v_hi) * 7) + 12)
-    elif vibration > 3.0:
-        observations.append("Vibration is elevated relative to the 2.0 mm/s reference.")
-        actions.append("Trend vibration and inspect alignment, lubrication, mounting, and potential cavitation at the next safe opportunity.")
-        penalty += 8
-
-    if predicted_status == "Leakage":
-        observations.append("The asset classifier indicates a Leakage condition.")
-        actions.append("Inspect seals, flanges, drains, and connected piping for leakage; follow site isolation and permit procedures before physical inspection.")
-        penalty += 18
-
-    if not observations:
-        observations.append("All displayed sensor values are within the configured illustrative operating bands.")
-        actions.append("Continue routine monitoring and compare trends with the pump OEM limits and site baseline.")
-
-    health = int(np.clip(100 - penalty, 0, 100))
-    if health >= 80 and predicted_status == "Normal":
-        severity = "HEALTHY"
-    elif health >= 55:
-        severity = "ATTENTION"
-    else:
-        severity = "CRITICAL"
-    # Deduplicate repeated actions while preserving order.
-    actions = list(dict.fromkeys(actions))
-    return health, severity, observations, actions
-
-
 def make_trend_chart(
     frame: pd.DataFrame,
     column: str,
@@ -336,30 +246,30 @@ def make_trend_chart(
     fig.add_hline(
         y=reference_value,
         line_dash="dot",
-        line_color="#91a4ba",
+        line_color="#7E8C85",
         opacity=0.8,
         annotation_text=f"Reference {reference_value:g}",
         annotation_position="bottom right",
-        annotation_font_color="#aab8c9",
+        annotation_font_color="#B7C2BC",
     )
     if threshold_band is not None:
         lower, upper = threshold_band
         fig.add_hrect(
-            y0=lower, y1=upper, fillcolor="rgba(52,211,153,0.07)",
+            y0=lower, y1=upper, fillcolor="rgba(34,201,138,0.07)",
             line_width=0, layer="below",
         )
     fig.update_layout(
         template="plotly_dark",
-        title=dict(text=title, x=0.02, font=dict(size=15, color="#e7eef7")),
+        title=dict(text=title, x=0.02, font=dict(size=15, color="#EEF2EF")),
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(7,14,24,0.45)",
+        plot_bgcolor="rgba(14,19,17,0.45)",
         margin=dict(l=12, r=18, t=52, b=12),
         height=290,
         showlegend=False,
         hovermode="x unified",
-        font=dict(family="Inter, Arial, sans-serif", color="#b9c7d8", size=11),
-        xaxis=dict(title=None, showgrid=True, gridcolor="rgba(120,145,170,0.12)", zeroline=False),
-        yaxis=dict(title=unit, showgrid=True, gridcolor="rgba(120,145,170,0.12)", zeroline=False),
+        font=dict(family="Inter, Arial, sans-serif", color="#B7C2BC", size=11),
+        xaxis=dict(title=None, showgrid=True, gridcolor="rgba(126,140,133,0.12)", zeroline=False),
+        yaxis=dict(title=unit, showgrid=True, gridcolor="rgba(126,140,133,0.12)", zeroline=False),
     )
     # Mark current operating value as a separate point.
     if len(frame):
@@ -369,7 +279,7 @@ def make_trend_chart(
                 y=[latest_value],
                 mode="markers",
                 name="Current",
-                marker=dict(color=color, size=8, line=dict(color="#f8fafc", width=1)),
+                marker=dict(color=color, size=8, line=dict(color="#EEF2EF", width=1)),
                 hovertemplate=f"Current: {latest_value:.2f} {unit}<extra></extra>",
             )
         )
@@ -536,21 +446,21 @@ vibration_outside = not (NORMAL_BANDS["vibration_mms"][0] <= current_values["vib
 with k1:
     st.markdown(
         f'<div class="kpi"><div class="kpi-label">DISCHARGE PRESSURE</div>'
-        f'<div class="kpi-value">{current_values["pressure_psi"]:.1f} <span style="font-size:.9rem;color:#9fb0c5">psi</span></div>'
+        f'<div class="kpi-value">{current_values["pressure_psi"]:.1f} <span style="font-size:.9rem;color:#7E8C85">psi</span></div>'
         f'<div class="kpi-foot">Reference 120 psi · {"Outside band" if pressure_outside else "Within band"}</div></div>',
         unsafe_allow_html=True,
     )
 with k2:
     st.markdown(
         f'<div class="kpi"><div class="kpi-label">FLOW RATE</div>'
-        f'<div class="kpi-value">{current_values["flow_gpm"]:.1f} <span style="font-size:.9rem;color:#9fb0c5">GPM</span></div>'
+        f'<div class="kpi-value">{current_values["flow_gpm"]:.1f} <span style="font-size:.9rem;color:#7E8C85">GPM</span></div>'
         f'<div class="kpi-foot">Reference 300 GPM · {"Outside band" if flow_outside else "Within band"}</div></div>',
         unsafe_allow_html=True,
     )
 with k3:
     st.markdown(
         f'<div class="kpi"><div class="kpi-label">VIBRATION VELOCITY</div>'
-        f'<div class="kpi-value">{current_values["vibration_mms"]:.2f} <span style="font-size:.9rem;color:#9fb0c5">mm/s</span></div>'
+        f'<div class="kpi-value">{current_values["vibration_mms"]:.2f} <span style="font-size:.9rem;color:#7E8C85">mm/s</span></div>'
         f'<div class="kpi-foot">Reference 2.0 mm/s · {"Outside band" if vibration_outside else "Within band"}</div></div>',
         unsafe_allow_html=True,
     )
@@ -574,7 +484,7 @@ chart1, chart2, chart3 = st.columns(3, gap="medium")
 with chart1:
     st.plotly_chart(
         make_trend_chart(
-            trend_data, "pressure_psi", "Discharge Pressure", "psi", "#38bdf8",
+            trend_data, "pressure_psi", "Discharge Pressure", "psi", "#6FA8FF",
             current_values["pressure_psi"], REFERENCE_VALUES["pressure_psi"],
             NORMAL_BANDS["pressure_psi"],
         ),
@@ -583,7 +493,7 @@ with chart1:
 with chart2:
     st.plotly_chart(
         make_trend_chart(
-            trend_data, "flow_gpm", "Flow Rate", "GPM", "#a78bfa",
+            trend_data, "flow_gpm", "Flow Rate", "GPM", "#9479E6",
             current_values["flow_gpm"], REFERENCE_VALUES["flow_gpm"],
             NORMAL_BANDS["flow_gpm"],
         ),
@@ -592,7 +502,7 @@ with chart2:
 with chart3:
     st.plotly_chart(
         make_trend_chart(
-            trend_data, "vibration_mms", "Vibration Velocity", "mm/s", "#fbbf24",
+            trend_data, "vibration_mms", "Vibration Velocity", "mm/s", "#E6B94A",
             current_values["vibration_mms"], REFERENCE_VALUES["vibration_mms"],
             NORMAL_BANDS["vibration_mms"],
         ),

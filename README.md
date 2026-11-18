@@ -1,14 +1,18 @@
-# Centrifugal Pump Predictive Maintenance & SCADA Dashboard ⚙️💧
+# Centrifugal Pump Predictive Maintenance Dashboard
 
-A Smart Manufacturing / Industry 4.0 portfolio project that simulates centrifugal pump telemetry and presents sensor trends, asset status, and AI-assisted diagnostic guidance in an interactive Streamlit dashboard.
+[![tests](https://github.com/Muat01/centrifugal-pump-predictive-maintenance/actions/workflows/tests.yml/badge.svg)](https://github.com/Muat01/centrifugal-pump-predictive-maintenance/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C98A.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org)
+
+A Smart Manufacturing / Industry 4.0 portfolio project that simulates centrifugal pump telemetry and presents sensor trends, asset status and rule-based diagnostic guidance in an interactive Streamlit dashboard.
 
 > **Project status:** Portfolio demonstration using CSV-based historical telemetry and simulated manual overrides. It is not connected to a live PLC/SCADA system and is not a safety-rated monitoring or control application.
 
-## 🚀 Live Dashboard
+## Live dashboard
 
 **[Open the Centrifugal Pump Predictive Maintenance Dashboard](https://centrifugal-pump-predictive-maintenance.streamlit.app/)**
 
-Explore the interactive SCADA dashboard featuring real-time-style sensor monitoring, pressure/flow/vibration trends, Random Forest classification, and AI-assisted diagnostic recommendations.
+Explore the interactive SCADA dashboard featuring replayed sensor monitoring, pressure, flow and vibration trends, a Random Forest classifier and threshold-based diagnostic checks.
 
 [![Open Live Dashboard](https://img.shields.io/badge/Streamlit-Open%20Live%20Dashboard-FF4B4B?logo=streamlit&logoColor=white)](https://centrifugal-pump-predictive-maintenance.streamlit.app/)
 
@@ -25,7 +29,7 @@ The dashboard is built with Python, Streamlit, Plotly, Pandas, NumPy, and Scikit
 - **Simulation controls:** historical CSV replay and manual sensor-value overrides.
 - **Three interactive trend charts:** pressure, flow, and vibration, with hover tooltips, reference values, and illustrative operating bands.
 - **Random Forest classification:** trains on historical rows labelled `Normal` and `Leakage` when sufficient examples are available.
-- **AI-assisted diagnostic panel:** displays sensor observations, actionable engineering checks, and a heuristic Asset Health Index.
+- **Diagnostic panel:** compares each reading with its operating band and lists the engineering checks that follow, with a heuristic Asset Health Index. The advice comes from explicit threshold rules in `pump_core.py`, not from a language model.
 - **Data validation:** parses timestamps, converts sensor columns to numeric values, handles invalid rows, and checks required columns.
 - **Fallback diagnostics:** uses configurable threshold rules if a Random Forest model cannot be trained.
 
@@ -40,24 +44,42 @@ The dashboard is built with Python, Streamlit, Plotly, Pandas, NumPy, and Scikit
 | NumPy | Numeric operations and health-score calculations |
 | Scikit-learn | Random Forest classification and model evaluation |
 
+## Tests
+
+The operating bands, the status rule and the diagnostic scoring live in
+`pump_core.py`, apart from the dashboard, so they can be tested directly:
+
+    pip install -r requirements.txt pytest
+    pytest -q      # 20 tests
+
+They check that the reference values sit inside their bands, that a reading on
+a band edge still counts as normal, that the health score falls further the
+further a sensor drifts and never leaves 0–100, that severity follows the
+score, that a healthy reading with a Leakage prediction is never reported as
+healthy, and that every observation comes with an action.
+
 ## Repository Structure
 
 ```text
 centrifugal-pump-predictive-maintenance/
-├── app.py
+├── app.py                    # Streamlit dashboard (UI only)
+├── pump_core.py              # Operating bands, status rule, diagnostic scoring
+├── theme.py                  # MH Emerald & Gold tokens, shared across my dashboards
+├── tests/test_pump_core.py   # 20 unit tests
 ├── requirements.txt
-├── README.md
+├── pytest.ini
+├── LICENSE
+├── .streamlit/config.toml    # Dark theme configuration
+├── .github/workflows/        # CI: pytest on every push
 ├── data/
-│   └── pump_sensor_data.csv
-├── src/
-│   ├── data_generator.py
-│   ├── eda_analysis.py
-│   └── train_model.py
-└── docs/
-    └── dashboard-screenshot.png
+│   └── pump_sensor_data.csv  # Simulated telemetry, 150 minutes
+└── src/
+    ├── data_generator.py     # Regenerates the CSV
+    ├── eda_analysis.py
+    └── train_model.py
 ```
 
-The tree above describes the intended project layout. Keep only files and folders that actually exist in your repository. The dashboard expects the dataset at `data/pump_sensor_data.csv`.
+The dashboard expects the dataset at `data/pump_sensor_data.csv`.
 
 ## Dataset
 
