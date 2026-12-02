@@ -1,0 +1,6 @@
+fault,label,episodes,samples,degrading_samples,mean_severity_max
+bearing_wear,Bearing Wear,4,1440,963,0.871
+cavitation,Cavitation,4,1440,847,0.948
+impeller_wear,Impeller Wear,4,1440,909,0.834
+normal,Normal,8,2880,0,0.0
+seal_leakage,Seal Leakage,4,1440,890,0.852

@@ -1,0 +1,19 @@
+{
+  "rows_raw": 8640,
+  "rows_modelled": 8304,
+  "episodes": 24,
+  "features": 24,
+  "classes": [
+    "Normal",
+    "Cavitation",
+    "Bearing Wear",
+    "Impeller Wear",
+    "Seal Leakage"
+  ],
+  "random_forest_random_row_accuracy": 0.9648,
+  "random_forest_held_out_accuracy": 0.9005,
+  "optimism_points": 6.43,
+  "majority_baseline_held_out": 0.5654,
+  "rule_fault_recall": 0.5968,
+  "model_fault_recall": 0.8401
+}

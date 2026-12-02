@@ -1,0 +1,3 @@
+method,accuracy,fault_recall,fault_type_accuracy,false_alarm_rate
+threshold_rules,0.8243,0.5968,0.5957,0.0
+random_forest_held_out,0.9005,0.8401,0.7955,0.0187

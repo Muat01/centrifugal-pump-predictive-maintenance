@@ -1,0 +1,4 @@
+model,random_row_split_accuracy,random_row_split_std,held_out_episode_accuracy,held_out_episode_std,held_out_macro_f1,optimism_points
+majority_baseline,0.5653,0.0,0.5654,0.0092,0.1445,-0.01
+logistic_regression,0.9523,0.004,0.9294,0.0195,0.916,2.29
+random_forest,0.9648,0.0066,0.9005,0.023,0.8651,6.43

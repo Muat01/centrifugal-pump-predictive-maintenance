@@ -1,566 +1,512 @@
 """
-Centrifugal Pump Predictive Maintenance & SCADA Dashboard
---------------------------------------------------------
-Run:
-    pip install streamlit pandas numpy plotly scikit-learn
+PumpSense - centrifugal pump condition monitoring dashboard.
+
+Run::
+
+    pip install -r requirements.txt
     streamlit run app.py
 
-Expected CSV:
-    data/pump_sensor_data.csv
+What this is
+------------
+A portfolio demonstration of a condition-monitoring workflow: labelled
+telemetry in, engineered features, a classifier evaluated so that its number
+means something, threshold diagnostics beside it, and the evidence for both on
+screen rather than in a slide.
 
-Required columns:
-    timestamp, pressure_psi, flow_gpm, vibration_mms, status
-
-Notes:
-- This is a portfolio/demo dashboard, not a safety-rated control system.
-- Manual override changes simulated values only; it does not write to a PLC.
-- Random Forest results are classification estimates based on historical labels,
-  not guaranteed predictions of future failure.
+What this is not
+----------------
+Not connected to a PLC, OPC UA server or historian. Not safety rated. The data
+is simulated by ``simulator.py`` and the operating limits are illustrative.
+Manual override changes displayed values only; nothing is written to any
+equipment.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 
-from pump_core import (FEATURE_NAMES, NORMAL_BANDS, REFERENCE_VALUES, REQUIRED_COLUMNS,
-                       SENSOR_COLUMNS, diagnose, fallback_status)
-from theme import CSS
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.impute import SimpleImputer
+import charts
+import theme
+import ui
+from features import WINDOW, feature_columns, modelling_frame
+from modeling import confusion, fit_for_app, per_class_f1, pooled_predictions, severity_recall
+from pump_core import (
+    CHANNEL_LABELS,
+    NORMAL_BANDS,
+    REQUIRED_COLUMNS,
+    SENSOR_COLUMNS,
+    UNITS,
+    classify_by_rules,
+    curve_residual,
+    diagnose,
+)
+from simulator import FAULT_LABELS
 
-
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
 APP_DIR = Path(__file__).resolve().parent
 DATA_PATH = APP_DIR / "data" / "pump_sensor_data.csv"
+RESULTS_DIR = APP_DIR / "results"
 
-
-
-# ---------------------------------------------------------------------------
-# Streamlit page and theme
-# ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="PumpSense | Predictive Maintenance",
-    page_icon="⚙️",
+    page_title="PumpSense | Centrifugal Pump Condition Monitoring",
+    page_icon="⚙",
     layout="wide",
     initial_sidebar_state="expanded",
 )
+st.markdown(theme.CSS, unsafe_allow_html=True)
+st.markdown(ui.EXTRA_CSS, unsafe_allow_html=True)
 
-st.markdown(
-    """
-    <style>
-      :root { color-scheme: dark; }
-      .stApp {
-        background: radial-gradient(ellipse at top left, #1F2824 0%, #0E1311 48%, #0B100E 100%);
-        color: #B7C2BC;
-      }
-      [data-testid="stSidebar"] {
-        background: #0E1311;
-        border-right: 1px solid #2A3530;
-      }
-      [data-testid="stHeader"] { background: rgba(14,19,17, 0.88); }
-      .block-container { padding-top: 1.4rem; padding-bottom: 2rem; max-width: 1600px; }
-      .hero {
-        padding: 1.15rem 1.4rem;
-        border: 1px solid #2A3530;
-        border-radius: 16px;
-        background: linear-gradient(115deg, rgba(31,40,36,.96), rgba(13,23,39,.96));
-        margin-bottom: 1.2rem;
-      }
-      .eyebrow {
-        color: #22C98A; font-size: .72rem; font-weight: 800;
-        letter-spacing: .16em; text-transform: uppercase;
-      }
-      .hero h1 { margin: .25rem 0 .25rem 0; font-size: 2rem; color: #EEF2EF; }
-      .hero p { margin: 0; color: #7E8C85; }
-      .section-title {
-        color: #EEF2EF; font-weight: 750; font-size: 1.05rem;
-        padding: .2rem 0 .65rem 0;
-      }
-      .kpi {
-        border: 1px solid #2A3530; border-radius: 14px;
-        background: linear-gradient(145deg, #171E1B, #171E1B);
-        padding: 1rem 1.05rem; min-height: 126px;
-      }
-      .kpi-label { color: #7E8C85; font-size: .78rem; font-weight: 700; letter-spacing: .04em; }
-      .kpi-value { color: #EEF2EF; font-size: 1.8rem; font-weight: 800; margin-top: .35rem; line-height: 1.25; }
-      .kpi-foot { color: #7E8C85; font-size: .75rem; margin-top: .35rem; }
-      .panel {
-        border: 1px solid #2A3530; border-radius: 14px;
-        background: rgba(23,30,27, .94); padding: 1rem 1.15rem;
-      }
-      .status-pill {
-        display: inline-block; padding: .28rem .65rem; border-radius: 999px;
-        font-weight: 800; font-size: .76rem; letter-spacing: .03em;
-      }
-      .status-good { color: #22C98A; background: rgba(34,201,138,.12); border: 1px solid rgba(34,201,138,.35); }
-      .status-warn { color: #E6B94A; background: rgba(230,185,74,.12); border: 1px solid rgba(230,185,74,.35); }
-      .status-bad { color: #F0616D; background: rgba(240,97,109,.12); border: 1px solid rgba(240,97,109,.35); }
-      .small-muted { color: #7E8C85; font-size: .82rem; }
-      div[data-testid="stMetric"] {
-        background: #171E1B; border: 1px solid #2A3530;
-        padding: .8rem; border-radius: 12px;
-      }
-      div[data-testid="stMetricLabel"] { color: #B7C2BC; }
-      div[data-testid="stMetricValue"] { color: #EEF2EF; }
-      .stButton button {
-        border-radius: 9px; border: 1px solid #2F3C36;
-        background: #1F2824; color: #B7C2BC; font-weight: 700;
-      }
-      hr { border-color: #2A3530; }
-      footer { visibility: hidden; }
-    </style>
-    """,
-    unsafe_allow_html=True,
+SIMULATED_NOTE = (
+    "<b>Simulated data.</b> Every reading on this page is generated by "
+    "<code>simulator.py</code> from stated modelling assumptions. Operating bands and "
+    "rule thresholds are illustrative, not OEM or ISO limits for any real pump."
 )
 
 
-# ---------------------------------------------------------------------------
-# Data and model helpers
-# ---------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# Data and model, cached
+# --------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
-def load_dataset(path_string: str, modified_time: float) -> tuple[pd.DataFrame, str | None]:
-    """Load and validate the source CSV. modified_time invalidates cache on file changes."""
-    del modified_time
-    path = Path(path_string)
-    if not path.exists():
-        return pd.DataFrame(columns=REQUIRED_COLUMNS), f"Dataset not found: {path}"
-    try:
-        raw = pd.read_csv(path)
-    except (OSError, pd.errors.ParserError, UnicodeDecodeError) as exc:
-        return pd.DataFrame(columns=REQUIRED_COLUMNS), f"Could not read CSV: {exc}"
-
-    missing = [col for col in REQUIRED_COLUMNS if col not in raw.columns]
+def load_raw(path: str) -> pd.DataFrame:
+    """Read the telemetry CSV and validate the columns the app relies on."""
+    frame = pd.read_csv(path)
+    missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
     if missing:
-        return pd.DataFrame(columns=REQUIRED_COLUMNS), (
-            "CSV is missing required column(s): " + ", ".join(missing)
-        )
+        raise ValueError(f"missing required columns: {', '.join(missing)}")
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce")
+    for column in SENSOR_COLUMNS:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    before = len(frame)
+    frame = frame.dropna(subset=["timestamp", *SENSOR_COLUMNS]).reset_index(drop=True)
+    frame.attrs["dropped_rows"] = before - len(frame)
+    return frame
 
-    df = raw[REQUIRED_COLUMNS].copy()
-    df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce", utc=True)
-    for col in SENSOR_COLUMNS:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-        df[col] = df[col].replace([np.inf, -np.inf], np.nan)
-    df["status"] = df["status"].astype("string").str.strip().str.lower()
-    df["status"] = df["status"].map(
-        lambda x: "Leakage" if isinstance(x, str) and x in {"leakage", "leak", "fault", "failure"}
-        else ("Normal" if isinstance(x, str) and x in {"normal", "healthy", "ok"} else pd.NA)
-    )
-    df = df.dropna(subset=["timestamp", *SENSOR_COLUMNS, "status"])
-    df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"], keep="last")
-    if df.empty:
-        return df, "The CSV contains no usable rows after validation."
-    return df.reset_index(drop=True), None
+
+@st.cache_data(show_spinner=False)
+def load_features(path: str) -> pd.DataFrame:
+    """Features with incomplete windows dropped, grouped inside each episode."""
+    return modelling_frame(load_raw(path))
 
 
 @st.cache_resource(show_spinner=False)
-def train_model(data_fingerprint: tuple[Any, ...], model_frame: pd.DataFrame) -> tuple[Any | None, float | None, str]:
-    """Evaluate chronologically, then fit a demo classifier on all valid history."""
-    del data_fingerprint
-    frame = model_frame.dropna(subset=[*FEATURE_NAMES, "status"]).copy()
-    frame = frame.sort_values("timestamp").reset_index(drop=True)
-
-    if frame["status"].nunique() < 2:
-        return None, None, "Model unavailable: the dataset must contain both Normal and Leakage labels."
-    counts = frame["status"].value_counts()
-    if len(frame) < 40 or counts.min() < 8:
-        return None, None, "Model unavailable: need at least 40 valid rows and 8 examples per class."
-
-    X = frame[FEATURE_NAMES]
-    y = frame["status"]
-    split_index = int(len(frame) * 0.8)
-    if split_index <= 0 or split_index >= len(frame):
-        return None, None, "Model unavailable: insufficient rows for chronological validation."
-
-    X_train, X_test = X.iloc[:split_index], X.iloc[split_index:]
-    y_train, y_test = y.iloc[:split_index], y.iloc[split_index:]
-
-    def build_model() -> Pipeline:
-        return Pipeline(
-            steps=[
-                ("imputer", SimpleImputer(strategy="median")),
-                ("classifier", RandomForestClassifier(
-                    n_estimators=250,
-                    max_depth=10,
-                    min_samples_leaf=2,
-                    class_weight="balanced",
-                    random_state=42,
-                    n_jobs=-1,
-                )),
-            ]
-        )
-
-    try:
-        validation_model = build_model()
-        validation_model.fit(X_train, y_train)
-        if y_train.nunique() >= 2 and y_test.nunique() >= 2:
-            accuracy = float(accuracy_score(y_test, validation_model.predict(X_test)))
-            validation_note = "Chronological 80/20 holdout evaluation."
-        else:
-            accuracy = None
-            validation_note = (
-                "Chronological holdout contains only one class in train or test; "
-                "accuracy is withheld to avoid a misleading metric."
-            )
-
-        final_model = build_model()
-        final_model.fit(X, y)
-        return final_model, accuracy, (
-            "Random Forest trained on historical labels. " + validation_note
-        )
-    except (ValueError, TypeError) as exc:
-        return None, None, f"Model unavailable: {exc}"
+def load_model(path: str):
+    """Fit on all episodes, and carry the held-out metrics alongside."""
+    return fit_for_app(load_features(path))
 
 
-def make_trend_chart(
-    frame: pd.DataFrame,
-    column: str,
-    title: str,
-    unit: str,
-    color: str,
-    latest_value: float,
-    reference_value: float,
-    threshold_band: tuple[float, float] | None = None,
-) -> go.Figure:
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=frame["timestamp"],
-            y=frame[column],
-            mode="lines",
-            name=title,
-            line=dict(color=color, width=2.3),
-            hovertemplate=f"%{{x|%Y-%m-%d %H:%M:%S}}<br>{title}: %{{y:.2f}} {unit}<extra></extra>",
-        )
-    )
-    fig.add_hline(
-        y=reference_value,
-        line_dash="dot",
-        line_color="#7E8C85",
-        opacity=0.8,
-        annotation_text=f"Reference {reference_value:g}",
-        annotation_position="bottom right",
-        annotation_font_color="#B7C2BC",
-    )
-    if threshold_band is not None:
-        lower, upper = threshold_band
-        fig.add_hrect(
-            y0=lower, y1=upper, fillcolor="rgba(34,201,138,0.07)",
-            line_width=0, layer="below",
-        )
-    fig.update_layout(
-        template="plotly_dark",
-        title=dict(text=title, x=0.02, font=dict(size=15, color="#EEF2EF")),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(14,19,17,0.45)",
-        margin=dict(l=12, r=18, t=52, b=12),
-        height=290,
-        showlegend=False,
-        hovermode="x unified",
-        font=dict(family="Inter, Arial, sans-serif", color="#B7C2BC", size=11),
-        xaxis=dict(title=None, showgrid=True, gridcolor="rgba(126,140,133,0.12)", zeroline=False),
-        yaxis=dict(title=unit, showgrid=True, gridcolor="rgba(126,140,133,0.12)", zeroline=False),
-    )
-    # Mark current operating value as a separate point.
-    if len(frame):
-        fig.add_trace(
-            go.Scatter(
-                x=[frame["timestamp"].iloc[-1]],
-                y=[latest_value],
-                mode="markers",
-                name="Current",
-                marker=dict(color=color, size=8, line=dict(color="#EEF2EF", width=1)),
-                hovertemplate=f"Current: {latest_value:.2f} {unit}<extra></extra>",
-            )
-        )
-    return fig
+@st.cache_data(show_spinner=False)
+def load_result(name: str) -> pd.DataFrame | None:
+    """Read one table written by ``experiments.py``, if it has been run."""
+    target = RESULTS_DIR / name
+    if not target.exists():
+        return None
+    return pd.read_csv(target)
 
 
-def status_class(severity: str) -> str:
-    if severity == "HEALTHY":
-        return "status-good"
-    if severity == "ATTENTION":
-        return "status-warn"
-    return "status-bad"
+def channel_state(channel: str, value: float) -> str:
+    """Whether a reading is inside its band, just outside, or far outside."""
+    low, high = NORMAL_BANDS[channel]
+    if low <= value <= high:
+        return "ok"
+    span = max(high - low, 1e-6)
+    distance = (low - value) / span if value < low else (value - high) / span
+    return "warn" if distance <= 0.15 else "alarm"
 
 
-# ---------------------------------------------------------------------------
-# Sidebar: simulation controls
-# ---------------------------------------------------------------------------
-st.sidebar.markdown("## ⚙️ PumpSense")
-st.sidebar.caption("INDUSTRIAL ASSET MONITOR")
-st.sidebar.divider()
-mode = st.sidebar.radio(
-    "Operating mode",
-    ["Live Stream", "Manual Override"],
-    index=0,
-    help="Live Stream replays the latest historical telemetry. Manual Override changes simulated sensor readings only.",
-)
-
-st.sidebar.markdown("### Simulation controls")
-live_window = st.sidebar.select_slider(
-    "Trend window",
-    options=[30, 60, 120, 250, 500],
-    value=120,
-    format_func=lambda x: f"Last {x} samples",
-)
-st.sidebar.caption("Illustrative normal reference: 120 psi · 300 GPM · 2.0 mm/s")
-
-if mode == "Manual Override":
-    pressure_input = st.sidebar.slider("Discharge pressure (psi)", 0.0, 220.0, 120.0, 1.0)
-    flow_input = st.sidebar.slider("Flow rate (GPM)", 0.0, 500.0, 300.0, 5.0)
-    vibration_input = st.sidebar.slider("Vibration velocity (mm/s)", 0.0, 20.0, 2.0, 0.1)
-else:
-    pressure_input = flow_input = vibration_input = None
-
-st.sidebar.divider()
-st.sidebar.markdown("### System information")
-st.sidebar.markdown(
-    '<span class="small-muted">Model: Random Forest</span><br>'
-    '<span class="small-muted">Telemetry: CSV replay / simulation</span><br>'
-    '<span class="small-muted">Protocol: Not connected to live PLC</span>',
-    unsafe_allow_html=True,
-)
-if st.sidebar.button("Refresh dashboard", use_container_width=True):
-    st.cache_data.clear()
-    st.cache_resource.clear()
-    st.rerun()
-
-
-# ---------------------------------------------------------------------------
-# Load data and train classifier
-# ---------------------------------------------------------------------------
-try:
-    file_mtime = DATA_PATH.stat().st_mtime if DATA_PATH.exists() else 0.0
-except OSError:
-    file_mtime = 0.0
-
-data, data_error = load_dataset(str(DATA_PATH), file_mtime)
-
-st.markdown(
-    """
-    <div class="hero">
-      <div class="eyebrow">Industry 4.0 · Condition Monitoring</div>
-      <h1>⚙️ Centrifugal Pump Intelligence</h1>
-      <p>Predictive maintenance · Sensor telemetry · AI-assisted diagnostics</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-if data_error:
-    st.error(data_error)
-    st.info(
-        "Add `data/pump_sensor_data.csv` with columns `timestamp, pressure_psi, "
-        "flow_gpm, vibration_mms, status`. The dashboard will load automatically when the file is available."
-    )
-    st.code(
-        "timestamp,pressure_psi,flow_gpm,vibration_mms,status\n"
-        "2026-01-01T08:00:00Z,120,300,2.0,Normal\n"
-        "2026-01-01T08:01:00Z,119,298,2.1,Normal\n"
-        "2026-01-01T08:02:00Z,88,180,6.2,Leakage",
-        language="csv",
-    )
-    st.stop()
-
-if data.empty:
-    st.warning("No usable telemetry rows were found.")
-    st.stop()
-
-fingerprint = (
-    len(data),
-    str(data["timestamp"].min()),
-    str(data["timestamp"].max()),
-    int(pd.util.hash_pandas_object(data[REQUIRED_COLUMNS], index=True).sum()),
-)
-model, validation_accuracy, model_message = train_model(fingerprint, data)
-
-# ---------------------------------------------------------------------------
-# Select current operating point
-# ---------------------------------------------------------------------------
-trend_data = data.tail(int(live_window)).copy()
-latest_row = data.iloc[-1]
-current_values = {
-    "pressure_psi": float(latest_row["pressure_psi"]),
-    "flow_gpm": float(latest_row["flow_gpm"]),
-    "vibration_mms": float(latest_row["vibration_mms"]),
-}
-
-if mode == "Manual Override":
-    current_values = {
-        "pressure_psi": float(pressure_input),
-        "flow_gpm": float(flow_input),
-        "vibration_mms": float(vibration_input),
-    }
-    current_time = pd.Timestamp.now(tz="UTC")
-    # Append a synthetic current point to the trend view, clearly presented as
-    # simulated telemetry and without mutating the source dataset.
-    synthetic_row = {
-        "timestamp": current_time,
-        **current_values,
-        "status": fallback_status(current_values),
-    }
-    trend_data = pd.concat([trend_data, pd.DataFrame([synthetic_row])], ignore_index=True)
-
-if model is not None:
-    predicted_status = str(model.predict(pd.DataFrame([current_values], columns=FEATURE_NAMES))[0])
-    model_probability = None
-    try:
-        probabilities = model.predict_proba(pd.DataFrame([current_values], columns=FEATURE_NAMES))[0]
-        class_labels = list(model.named_steps["classifier"].classes_)
-        model_probability = float(probabilities[class_labels.index(predicted_status)])
-    except (ValueError, IndexError):
-        model_probability = None
-    diagnosis_source = "Random Forest classifier"
-else:
-    predicted_status = fallback_status(current_values)
-    model_probability = None
-    diagnosis_source = "Threshold-based fallback"
-
-health_index, severity, observations, recommendations = diagnose(current_values, predicted_status)
-
-# Keep the source label separate from the model's current-point estimate.
-observed_status = str(latest_row["status"])
-displayed_status = predicted_status
-
-# ---------------------------------------------------------------------------
-# KPI row
-# ---------------------------------------------------------------------------
-st.markdown('<div class="section-title">Live Asset Overview</div>', unsafe_allow_html=True)
-k1, k2, k3, k4 = st.columns(4, gap="medium")
-
-pressure_outside = not (NORMAL_BANDS["pressure_psi"][0] <= current_values["pressure_psi"] <= NORMAL_BANDS["pressure_psi"][1])
-flow_outside = not (NORMAL_BANDS["flow_gpm"][0] <= current_values["flow_gpm"] <= NORMAL_BANDS["flow_gpm"][1])
-vibration_outside = not (NORMAL_BANDS["vibration_mms"][0] <= current_values["vibration_mms"] <= NORMAL_BANDS["vibration_mms"][1])
-
-with k1:
+# --------------------------------------------------------------------------
+# Pages
+# --------------------------------------------------------------------------
+def page_monitor(raw: pd.DataFrame, features: pd.DataFrame, model, metrics: dict) -> None:
     st.markdown(
-        f'<div class="kpi"><div class="kpi-label">DISCHARGE PRESSURE</div>'
-        f'<div class="kpi-value">{current_values["pressure_psi"]:.1f} <span style="font-size:.9rem;color:#7E8C85">psi</span></div>'
-        f'<div class="kpi-foot">Reference 120 psi · {"Outside band" if pressure_outside else "Within band"}</div></div>',
-        unsafe_allow_html=True,
-    )
-with k2:
-    st.markdown(
-        f'<div class="kpi"><div class="kpi-label">FLOW RATE</div>'
-        f'<div class="kpi-value">{current_values["flow_gpm"]:.1f} <span style="font-size:.9rem;color:#7E8C85">GPM</span></div>'
-        f'<div class="kpi-foot">Reference 300 GPM · {"Outside band" if flow_outside else "Within band"}</div></div>',
-        unsafe_allow_html=True,
-    )
-with k3:
-    st.markdown(
-        f'<div class="kpi"><div class="kpi-label">VIBRATION VELOCITY</div>'
-        f'<div class="kpi-value">{current_values["vibration_mms"]:.2f} <span style="font-size:.9rem;color:#7E8C85">mm/s</span></div>'
-        f'<div class="kpi-foot">Reference 2.0 mm/s · {"Outside band" if vibration_outside else "Within band"}</div></div>',
-        unsafe_allow_html=True,
-    )
-with k4:
-    status_style = "status-good" if displayed_status == "Normal" else "status-bad"
-    st.markdown(
-        f'<div class="kpi"><div class="kpi-label">ASSET STATUS</div>'
-        f'<div style="margin-top:.65rem"><span class="status-pill {status_style}">{displayed_status.upper()}</span></div>'
-        f'<div class="kpi-foot">Diagnostic source: {diagnosis_source}</div></div>',
-        unsafe_allow_html=True,
-    )
-
-st.markdown("")
-
-# ---------------------------------------------------------------------------
-# Trend charts
-# ---------------------------------------------------------------------------
-st.markdown('<div class="section-title">Sensor Trends</div>', unsafe_allow_html=True)
-chart1, chart2, chart3 = st.columns(3, gap="medium")
-
-with chart1:
-    st.plotly_chart(
-        make_trend_chart(
-            trend_data, "pressure_psi", "Discharge Pressure", "psi", "#6FA8FF",
-            current_values["pressure_psi"], REFERENCE_VALUES["pressure_psi"],
-            NORMAL_BANDS["pressure_psi"],
+        ui.header(
+            "Live monitor",
+            "Replay one simulated episode minute by minute and read the asset as an operator would.",
         ),
-        use_container_width=True, config={"displaylogo": False, "responsive": True},
+        unsafe_allow_html=True,
     )
-with chart2:
-    st.plotly_chart(
-        make_trend_chart(
-            trend_data, "flow_gpm", "Flow Rate", "GPM", "#9479E6",
-            current_values["flow_gpm"], REFERENCE_VALUES["flow_gpm"],
-            NORMAL_BANDS["flow_gpm"],
-        ),
-        use_container_width=True, config={"displaylogo": False, "responsive": True},
-    )
-with chart3:
-    st.plotly_chart(
-        make_trend_chart(
-            trend_data, "vibration_mms", "Vibration Velocity", "mm/s", "#E6B94A",
-            current_values["vibration_mms"], REFERENCE_VALUES["vibration_mms"],
-            NORMAL_BANDS["vibration_mms"],
-        ),
-        use_container_width=True, config={"displaylogo": False, "responsive": True},
-    )
+    st.markdown(ui.note(SIMULATED_NOTE), unsafe_allow_html=True)
+    st.write("")
 
-# ---------------------------------------------------------------------------
-# AI diagnostics and health
-# ---------------------------------------------------------------------------
-st.markdown('<div class="section-title">AI Diagnostics & Root Cause Analysis</div>', unsafe_allow_html=True)
-left, right = st.columns([1.05, 1.35], gap="medium")
+    episodes = sorted(features["episode_id"].unique())
+    left, right = st.columns([3, 2])
+    with left:
+        episode_id = st.selectbox("Episode", episodes, index=min(8, len(episodes) - 1))
+    episode = features[features["episode_id"] == episode_id].reset_index(drop=True)
+    with right:
+        cursor = st.slider("Minute in episode", 0, len(episode) - 1, len(episode) - 1)
 
-with left:
-    with st.container(border=True):
-        st.markdown("#### Asset Health Index")
-        st.progress(health_index / 100.0, text=f"{health_index} / 100")
+    override = st.toggle(
+        "Manual override", value=False, help="Adjust displayed values by hand. Nothing is sent to equipment."
+    )
+    reading = episode.iloc[cursor].to_dict()
+
+    if override:
         st.markdown(
-            f'<span class="status-pill {status_class(severity)}">{severity}</span>',
+            ui.note("Manual override is active: the values below are typed, not measured or simulated."),
             unsafe_allow_html=True,
         )
-        st.markdown("")
-        st.markdown(f"**Predicted classification:** {displayed_status}")
-        if mode == "Live Stream":
-            st.markdown(f"**Latest CSV label:** {observed_status}")
-        if model_probability is not None:
-            st.markdown(f"**Model confidence for selected class:** {model_probability:.1%}")
-            st.caption("Confidence is the model's class probability, not a calibrated failure probability.")
-        if validation_accuracy is not None:
-            st.markdown(f"**Chronological holdout accuracy:** {validation_accuracy:.1%}")
-        else:
-            st.markdown("**Chronological holdout accuracy:** Not available")
-        st.caption(model_message)
-        st.caption("Health score is a heuristic indicator for this demo, not a certified safety or reliability metric.")
+        columns = st.columns(3)
+        for index, channel in enumerate(SENSOR_COLUMNS):
+            low, high = NORMAL_BANDS[channel]
+            with columns[index % 3]:
+                reading[channel] = st.slider(
+                    f"{CHANNEL_LABELS[channel]} ({UNITS[channel]})",
+                    float(low - 0.5 * (high - low)),
+                    float(high + 0.5 * (high - low)),
+                    float(reading[channel]),
+                )
+        reading["curve_residual_psi"] = curve_residual(reading["pressure_psi"], reading["flow_gpm"])
 
-with right:
-    with st.container(border=True):
-        st.markdown("#### Findings")
-        for item in observations:
-            st.markdown(f"- {item}")
-        st.markdown("#### Recommended engineering actions")
-        for index, action in enumerate(recommendations, start=1):
-            st.markdown(f"**{index}.** {action}")
+    # The model needs the full feature vector, which only exists for real rows.
+    if override:
+        predicted = classify_by_rules(reading)
+        source = "threshold rules (the window features a model needs are not defined for typed values)"
+    else:
+        vector = pd.DataFrame([episode.iloc[cursor][feature_columns(features)]])
+        predicted = str(model.predict(vector)[0])
+        source = f"random forest, {metrics['cv_accuracy_mean']:.1%} accuracy on held-out episodes"
 
-# ---------------------------------------------------------------------------
-# Data quality and context
-# ---------------------------------------------------------------------------
-with st.expander("Telemetry details & data quality"):
-    st.write(f"**Source:** `{DATA_PATH.relative_to(APP_DIR)}`")
-    st.write(f"**Validated rows:** {len(data):,}")
-    st.write(f"**Time range (UTC):** {data['timestamp'].min()} → {data['timestamp'].max()}")
-    st.write(f"**Source labels:** {data['status'].value_counts().to_dict()}")
-    st.write(f"**Mode:** {mode}")
-    st.write("**Thresholds are illustrative:** pressure 100–140 psi, flow 240–360 GPM, vibration 0–4.5 mm/s.")
-    st.dataframe(trend_data.tail(20), use_container_width=True, hide_index=True)
+    health, severity, observations, actions = diagnose(reading, predicted)
 
-st.markdown("---")
-st.markdown(
-    '<div class="small-muted">PumpSense SCADA Demo · Historical CSV replay and simulated overrides only. '
-    'Validate alarm thresholds with OEM documentation and site engineering standards before operational use.</div>',
-    unsafe_allow_html=True,
-)
+    st.write("")
+    cards = st.columns(6)
+    for index, channel in enumerate(SENSOR_COLUMNS):
+        with cards[index]:
+            st.markdown(
+                ui.kpi(
+                    CHANNEL_LABELS[channel],
+                    f"{reading[channel]:.1f}",
+                    UNITS[channel],
+                    state=channel_state(channel, float(reading[channel])),
+                    footnote=f"band {NORMAL_BANDS[channel][0]:g}-{NORMAL_BANDS[channel][1]:g}",
+                ),
+                unsafe_allow_html=True,
+            )
+
+    st.write("")
+    left, right = st.columns([2, 3])
+    with left:
+        st.markdown(ui.severity_badge(severity, predicted), unsafe_allow_html=True)
+        st.plotly_chart(charts.health_gauge(health, severity), width="stretch")
+        st.caption(f"Classification source: {source}.")
+        st.caption(
+            "The health index is a demo heuristic built from band excursions. It is not a "
+            "calibrated reliability figure and carries no units of remaining life."
+        )
+    with right:
+        st.markdown(ui.bullet_card("What the data shows", observations), unsafe_allow_html=True)
+        st.markdown(ui.bullet_card("Recommended checks", actions), unsafe_allow_html=True)
+
+    st.write("")
+    st.markdown(ui.section("Trends", f"Up to the selected minute. Window statistics use {WINDOW} samples."), unsafe_allow_html=True)
+    history = episode.iloc[: cursor + 1]
+    for row_channels in (SENSOR_COLUMNS[:3], SENSOR_COLUMNS[3:]):
+        columns = st.columns(3)
+        for column, channel in zip(columns, row_channels):
+            with column:
+                st.plotly_chart(charts.trend_chart(history, channel), width="stretch")
+
+    st.plotly_chart(charts.severity_chart(history), width="stretch")
+    st.caption(
+        "Severity is the simulator's ground truth. A real asset does not publish this; "
+        "it is shown so the model's behaviour can be judged against what actually happened."
+    )
+
+
+def page_diagnostics(features: pd.DataFrame) -> None:
+    st.markdown(
+        ui.header(
+            "Fault signatures",
+            "Why four degradation modes can be told apart from six channels.",
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(ui.note(SIMULATED_NOTE), unsafe_allow_html=True)
+    st.write("")
+
+    st.plotly_chart(charts.pump_curve_chart(features), width="stretch")
+    st.caption(
+        "Bearing wear sits on the curve because nothing hydraulic has changed. Impeller wear "
+        "falls below and to the left as the pump stops making its head. Seal leakage moves left "
+        "with the pressure almost intact, because the fluid leaves after the pump has done its work."
+    )
+
+    st.write("")
+    st.markdown(
+        ui.section(
+            "Channel means by class",
+            "Averaged over the degrading part of each episode, against healthy operation.",
+        ),
+        unsafe_allow_html=True,
+    )
+    degrading = features[features["severity"] > 0.5]
+    healthy = features[features["fault"] == "normal"]
+    table = degrading.groupby("status")[[*SENSOR_COLUMNS, "curve_residual_psi"]].mean()
+    healthy_row = healthy[[*SENSOR_COLUMNS, "curve_residual_psi"]].mean().rename(FAULT_LABELS["normal"])
+    table = pd.concat([healthy_row.to_frame().T, table]).round(2)
+    table.index.name = "status"
+    st.dataframe(table, width="stretch")
+    st.caption("Severity above 0.5 only, so early degradation does not dilute the signature.")
+
+    st.write("")
+    st.markdown(ui.section("Rule thresholds", "What the threshold diagnostics test, in order."), unsafe_allow_html=True)
+    st.markdown(
+        ui.bullet_card(
+            "Decision order",
+            [
+                "<b>Cavitation</b> - suction pressure below 19 psi and the duty point more than 4 psi under the curve. Suction pressure moves for no other modelled mode.",
+                "<b>Bearing wear</b> - bearing temperature above 55 °C with vibration above 2.8 mm/s, hydraulics unchanged.",
+                "<b>Impeller wear</b> - curve residual below −6 psi and motor current below 44.5 A: less hydraulic work being done.",
+                "<b>Seal leakage</b> - curve residual below −6 psi but current per delivered gpm above 0.175: the work is still being done, the fluid is not arriving.",
+                "<b>Normal</b> - none of the above.",
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
+
+
+def page_evidence(metrics: dict) -> None:
+    st.markdown(
+        ui.header(
+            "Model evidence",
+            "What the classifier scores when it is tested on pumps it has never seen.",
+        ),
+        unsafe_allow_html=True,
+    )
+
+    split = load_result("split_comparison.csv")
+    if split is None:
+        st.warning("Run `python experiments.py` to generate the tables this page reads from results/.")
+        return
+
+    forest = split[split["model"] == "random_forest"].iloc[0]
+    st.markdown(
+        ui.stat_row(
+            [
+                ("Random row split", f"{forest['random_row_split_accuracy']:.1%}"),
+                ("Held-out episodes", f"{forest['held_out_episode_accuracy']:.1%}"),
+                ("Optimism", f"{forest['optimism_points']:.1f} pts"),
+                ("Majority baseline", f"{split[split['model'] == 'majority_baseline']['held_out_episode_accuracy'].iloc[0]:.1%}"),
+                ("Episodes", f"{metrics['n_episodes']}"),
+            ]
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        ui.note(
+            "The left-hand figure is the one this project used to report, and it is inflated: a "
+            "random row split puts a minute's own neighbours in the training set. The honest figure "
+            "holds out <b>whole episodes</b>, so no minute of a test run, and no window statistic "
+            "built from one, is seen during training."
+        ),
+        unsafe_allow_html=True,
+    )
+    st.write("")
+    st.plotly_chart(charts.split_comparison_chart(split), width="stretch")
+    st.caption(
+        "Logistic regression loses less to the leak than the forest does. A flexible model has more "
+        "capacity to memorise a neighbour, so it gains more from being handed one."
+    )
+
+    st.write("")
+    left, right = st.columns(2)
+    recall = load_result("severity_recall.csv")
+    if recall is not None:
+        with left:
+            st.plotly_chart(charts.severity_recall_chart(recall), width="stretch")
+            st.caption("Recall counts any fault label as a catch; type accuracy requires the right one.")
+    matrix = load_result("confusion_matrix.csv")
+    if matrix is not None:
+        with right:
+            indexed = matrix.set_index("true_status")
+            st.plotly_chart(charts.confusion_chart(indexed), width="stretch")
+            st.caption("Impeller wear is the weak class: early on it looks healthy, later it looks like seal leakage.")
+
+    st.write("")
+    comparison = load_result("rules_vs_model.csv")
+    if comparison is not None:
+        left, right = st.columns([3, 2])
+        with left:
+            st.plotly_chart(charts.rules_vs_model_chart(comparison), width="stretch")
+        with right:
+            st.markdown(ui.section("Rules or model?", "Both, for different jobs."), unsafe_allow_html=True)
+            st.markdown(
+                ui.bullet_card(
+                    "Read it this way",
+                    [
+                        "The rules raise <b>no</b> false alarms on healthy episodes, which is why they are the fallback whenever the model cannot be trusted.",
+                        "They also miss about 40% of fault samples, almost all of them early, because each rule waits for a channel to clearly leave its envelope.",
+                        "The model catches far more, and pays for it with a small but non-zero false alarm rate.",
+                        "On a real asset that trade is a commercial decision, not a modelling one: it depends on what a needless inspection costs against a missed failure.",
+                    ],
+                ),
+                unsafe_allow_html=True,
+            )
+
+    importance = load_result("feature_importance.csv")
+    if importance is not None:
+        st.write("")
+        st.plotly_chart(charts.feature_importance_chart(importance), width="stretch")
+        st.caption(
+            "Impurity importance is biased toward features with many distinct values, so this is a "
+            "rough ordering. It is shown because the top entry is the one engineered from the pump "
+            "curve rather than read from a sensor."
+        )
+
+
+def page_dataset(raw: pd.DataFrame, features: pd.DataFrame) -> None:
+    st.markdown(
+        ui.header("Dataset", "How the simulated telemetry is put together, and what it contains."),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        ui.stat_row(
+            [
+                ("Raw samples", f"{len(raw):,}"),
+                ("After windowing", f"{len(features):,}"),
+                ("Episodes", f"{raw['episode_id'].nunique()}"),
+                ("Channels", f"{len(SENSOR_COLUMNS)}"),
+                ("Features", f"{len(feature_columns(features))}"),
+                ("Dropped as invalid", f"{raw.attrs.get('dropped_rows', 0):,}"),
+            ]
+        ),
+        unsafe_allow_html=True,
+    )
+
+    summary = load_result("dataset_summary.csv")
+    if summary is not None:
+        st.plotly_chart(charts.class_balance_chart(summary), width="stretch")
+
+    st.markdown(
+        ui.section("Why episodes", "The unit of independence in this dataset is a run, not a minute."),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        ui.bullet_card(
+            "Each episode has",
+            [
+                "its own duty point, drawn between 265 and 335 gpm, so absolute values cannot be memorised;",
+                "its own onset time between 25% and 45% of the run, and its own final severity between 0.6 and 1.0;",
+                "at most one fault, developing on a shape fixed per fault - fast for a leak, slow for wear;",
+                "its own noise realisation from a seeded generator, so the whole dataset is reproducible.",
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
+
+    st.write("")
+    st.markdown(ui.section("Sample", "First rows of the selected episode."), unsafe_allow_html=True)
+    episode_id = st.selectbox("Episode", sorted(raw["episode_id"].unique()))
+    st.dataframe(
+        raw[raw["episode_id"] == episode_id].head(200),
+        width="stretch",
+        height=320,
+    )
+
+
+def page_method() -> None:
+    st.markdown(
+        ui.header("Method and limitations", "What was done, what was checked, and what this cannot tell you."),
+        unsafe_allow_html=True,
+    )
+    st.markdown(ui.note(SIMULATED_NOTE), unsafe_allow_html=True)
+    st.write("")
+
+    st.markdown(ui.section("Pipeline"), unsafe_allow_html=True)
+    st.markdown(
+        ui.bullet_card(
+            "Steps",
+            [
+                "<code>simulator.py</code> generates 24 episodes of labelled six-channel telemetry from stated assumptions.",
+                f"<code>features.py</code> adds the curve residual and specific current, then {WINDOW}-sample rolling mean, standard deviation and slope <i>inside each episode</i>.",
+                "<code>modeling.py</code> cross-validates with whole episodes held out, and reproduces the random row split for comparison.",
+                "<code>pump_core.py</code> holds the threshold rules and the health index, with no model dependency.",
+                "<code>experiments.py</code> writes every number quoted in the README to <code>results/</code>.",
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(ui.section("Limitations", "Stated plainly, because they decide what this is worth."), unsafe_allow_html=True)
+    st.markdown(
+        ui.bullet_card(
+            "Known limits",
+            [
+                "<b>The data is simulated.</b> Accuracy here measures whether the model can recover signatures that were put in on purpose. It is not evidence about a real pump.",
+                "<b>No live ingestion.</b> CSV replay only; no PLC, OPC UA, MQTT or historian connection, and nothing is written back to any equipment.",
+                "<b>The limits are illustrative.</b> Bands and rule thresholds were set against the healthy percentiles of this dataset, not from OEM data or a vibration standard for a given machine class.",
+                "<b>No remaining useful life.</b> The model classifies the current condition. It does not forecast time to failure, and the health index is not a life estimate.",
+                "<b>Four modes, one at a time.</b> Real assets degrade in combinations, and this simulator never puts two faults in one episode.",
+                "<b>24 episodes is a small sample.</b> Fold-to-fold spread is reported next to every accuracy for that reason.",
+                "<b>Impurity feature importance is biased</b> toward high-cardinality features; treat the ordering as indicative.",
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(ui.section("Reproducing"), unsafe_allow_html=True)
+    st.code(
+        "pip install -r requirements.txt\n"
+        "python simulator.py        # regenerate data/pump_sensor_data.csv\n"
+        "python experiments.py      # rewrite every table in results/\n"
+        "python make_docs.py        # re-export the figures in docs/\n"
+        "pytest -q                  # run the test suite\n"
+        "streamlit run app.py",
+        language="bash",
+    )
+    st.caption(
+        "Author: Muatasem Hadi - MEng Industrial Engineering, Telkom University. "
+        "MIT licensed. github.com/Muat01/centrifugal-pump-predictive-maintenance"
+    )
+
+
+# --------------------------------------------------------------------------
+# Shell
+# --------------------------------------------------------------------------
+PAGES = ["Live monitor", "Fault signatures", "Model evidence", "Dataset", "Method"]
+
+
+def main() -> None:
+    with st.sidebar:
+        st.markdown(
+            '<div class="mh-title" style="font-size:1.15rem">PumpSense</div>'
+            '<div class="mh-sub">Centrifugal pump<br>condition monitoring</div>',
+            unsafe_allow_html=True,
+        )
+        page = st.radio("Section", PAGES, label_visibility="collapsed")
+        st.divider()
+        st.caption("Simulated data. Illustrative limits. Not a safety-rated system.")
+
+    if not DATA_PATH.exists():
+        st.error(f"No telemetry at {DATA_PATH.relative_to(APP_DIR)}. Run `python simulator.py` first.")
+        return
+
+    try:
+        raw = load_raw(str(DATA_PATH))
+        features = load_features(str(DATA_PATH))
+    except ValueError as error:
+        st.error(f"Could not read the telemetry: {error}")
+        return
+
+    if features.empty:
+        st.error("No rows survived feature construction. Check the CSV has complete episodes.")
+        return
+
+    model, metrics = load_model(str(DATA_PATH))
+
+    if page == "Live monitor":
+        page_monitor(raw, features, model, metrics)
+    elif page == "Fault signatures":
+        page_diagnostics(features)
+    elif page == "Model evidence":
+        page_evidence(metrics)
+    elif page == "Dataset":
+        page_dataset(raw, features)
+    else:
+        page_method()
+
+
+main()

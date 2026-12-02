@@ -1,0 +1,5 @@
+fault,episodes,never_flagged,mean_severity_at_first_flag
+Bearing Wear,4,0,0.053
+Cavitation,4,0,0.081
+Impeller Wear,4,0,0.055
+Seal Leakage,4,0,0.18
